@@ -162,6 +162,7 @@ export interface RelativeSegment {
   end: number;
   text: string;
   speaker?: string;
+  words?: TimedWord[];
 }
 
 export interface PieceResult {
@@ -180,7 +181,7 @@ export interface PieceResult {
  * a segment that lies wholly outside that audio is dropped.
  */
 export function mergePieces(pieces: PieceResult[]): TranscriptSegment[] {
-  const kept: Array<{ start: number; end: number; text: string; speaker?: string }> = [];
+  const kept: RelativeSegment[] = [];
   for (const { plan, segments } of pieces) {
     const audioStart = Math.max(0, plan.extractStartSec);
     const audioEnd = plan.extractStartSec + plan.extractDurSec;
@@ -194,7 +195,19 @@ export function mergePieces(pieces: PieceResult[]): TranscriptSegment[] {
       const centre = (start + end) / 2;
       if (centre < plan.keepStartSec || centre >= plan.keepEndSec) continue;
       const text = s.text.trim();
-      if (text) kept.push({ start, end, text, ...(s.speaker !== undefined ? { speaker: s.speaker } : {}) });
+      if (text) {
+        kept.push({
+          start,
+          end,
+          text,
+          speaker: s.speaker,
+          words: s.words?.map((word) => ({
+            ...word,
+            start: word.start + plan.extractStartSec,
+            end: word.end + plan.extractStartSec,
+          })),
+        });
+      }
     }
   }
   kept.sort((a, b) => a.start - b.start || a.end - b.end);
@@ -204,7 +217,21 @@ export function mergePieces(pieces: PieceResult[]): TranscriptSegment[] {
     let startMs = Math.round(s.start * 1000);
     if (prev && startMs < prev.endMs) startMs = prev.endMs;
     const endMs = Math.max(Math.round(s.end * 1000), startMs);
-    out.push({ startMs, endMs, text: s.text, ...(s.speaker !== undefined ? { speaker: s.speaker } : {}) });
+    const words = s.words
+      ?.flatMap((word) => {
+        const start = Math.round(word.start * 1000);
+        const end = Math.round(word.end * 1000);
+        if (end < start || end < startMs || start > endMs) return [];
+        return [{ text: word.text, startMs: Math.max(start, startMs), endMs: Math.min(end, endMs) }];
+      })
+      .sort((a, b) => a.startMs - b.startMs);
+    out.push({
+      startMs,
+      endMs,
+      text: s.text,
+      ...(s.speaker !== undefined ? { speaker: s.speaker } : {}),
+      ...(words?.length ? { words } : {}),
+    });
   }
   return out;
 }
@@ -290,6 +317,18 @@ export interface TimedWord {
   speaker?: string;
 }
 
+/** Fill in word timings when the provider reports them separately from utterances. */
+export function assignUtteranceWords(segments: RelativeSegment[], words: TimedWord[]): void {
+  const ordered = [...segments].sort((a, b) => a.start - b.start);
+  let index = 0;
+  for (const word of [...words].sort((a, b) => a.start + a.end - (b.start + b.end))) {
+    const centre = (word.start + word.end) / 2;
+    while (index < ordered.length && ordered[index].end <= centre) index++;
+    const segment = ordered[index];
+    if (segment && centre >= segment.start) (segment.words ??= []).push(word);
+  }
+}
+
 const SENTENCE_END = /[.!?…。！？]["'’”)\]}」』）]?$/;
 
 /**
@@ -297,7 +336,7 @@ const SENTENCE_END = /[.!?…。！？]["'’”)\]}」』）]?$/;
  * end once a segment has a few seconds in it, at a long pause, or once it runs
  * too long.
  */
-export function groupWordsIntoSegments(words: TimedWord[], joiner = " "): RelativeSegment[] {
+export function groupWordsIntoSegments(words: TimedWord[], joiner = " ", keepTimings = false): RelativeSegment[] {
   const segs: RelativeSegment[] = [];
   let cur: TimedWord[] = [];
   let curSpeaker: string | undefined;
@@ -315,6 +354,7 @@ export function groupWordsIntoSegments(words: TimedWord[], joiner = " "): Relati
         end: Math.max(cur[cur.length - 1].end, cur[0].start),
         text,
         ...(curSpeaker !== undefined ? { speaker: curSpeaker } : {}),
+        ...(keepTimings ? { words: cur } : {}),
       });
     }
     cur = [];

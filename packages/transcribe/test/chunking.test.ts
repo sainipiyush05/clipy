@@ -214,7 +214,12 @@ describe("mergePieces", () => {
         plan: b, // extract starts at 127.5
         segments: [
           { start: 0, end: 1.5, text: "end of first" }, // 127.5..129, centre in a's core: dropped
-          { start: 3.5, end: 4.5, text: "dup seen by first" }, // 131..132
+          { start: 3.5, end: 4.5, text: "dup seen by first", words: [
+            { start: 4.1, end: 5, text: "first" },
+            { start: 3.4, end: 3.7, text: "dup" },
+            { start: 3.7, end: 4.1, text: "seen by" },
+            { start: 5, end: 5.5, text: "outside" },
+          ] }, // 131..132
           { start: 10, end: 12, text: "later" },
         ],
       },
@@ -222,7 +227,11 @@ describe("mergePieces", () => {
     expect(merged).toEqual([
       { startMs: 500, endMs: 3000, text: "hello there" },
       { startMs: 127000, endMs: 129500, text: "end of first" },
-      { startMs: 131000, endMs: 132000, text: "dup seen by first" },
+      { startMs: 131000, endMs: 132000, text: "dup seen by first", words: [
+        { startMs: 131000, endMs: 131200, text: "dup" },
+        { startMs: 131200, endMs: 131600, text: "seen by" },
+        { startMs: 131600, endMs: 132000, text: "first" },
+      ] },
       { startMs: 137500, endMs: 139500, text: "later" },
     ]);
   });

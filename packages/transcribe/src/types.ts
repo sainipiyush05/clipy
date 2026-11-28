@@ -5,6 +5,8 @@ export interface TranscriptSegment {
   text: string;
   /** Speaker label when `diarize` is enabled and the provider reports one. */
   speaker?: string;
+  /** Provider word timings, in milliseconds from the start of the recording. */
+  words?: { text: string; startMs: number; endMs: number }[];
 }
 
 export type LocalModelId = "english-fast" | "multilingual";
