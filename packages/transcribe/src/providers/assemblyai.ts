@@ -2,20 +2,21 @@
 import { z } from "zod";
 import { readFile } from "node:fs/promises";
 import { joinUrl, ProviderError, requestJson, sleep } from "./http.js";
-import { groupWordsIntoSegments, toTimeline } from "../chunking.js";
+import { assignUtteranceWords, groupWordsIntoSegments, toTimeline, type RelativeSegment } from "../chunking.js";
 import { speakerField, uploadProgress, type AudioInput, type EngineOutput } from "./common.js";
 
 export const ASSEMBLYAI_BASE_URL = "https://api.assemblyai.com";
 
 const SpeakerId = z.union([z.string(), z.number()]).nullish();
 const Upload = z.object({ upload_url: z.string() });
+const Word = z.object({ text: z.string(), start: z.number(), end: z.number(), speaker: SpeakerId }).passthrough();
 const Job = z
   .object({
     id: z.string(),
     status: z.string(),
     language_code: z.string().nullish(),
-    words: z.array(z.object({ text: z.string(), start: z.number(), end: z.number(), speaker: SpeakerId }).passthrough()).nullish(),
-    utterances: z.array(z.object({ text: z.string(), start: z.number(), end: z.number(), speaker: SpeakerId }).passthrough()).nullish(),
+    words: z.array(Word).nullish(),
+    utterances: z.array(Word.extend({ words: z.array(Word).nullish() })).nullish(),
   })
   .passthrough();
 
@@ -95,12 +96,23 @@ export async function transcribeAssemblyAI(
   }
 
   // Times are milliseconds.
-  const segments =
-    job.utterances && job.utterances.length > 0
-      ? job.utterances.map((u) => ({ start: u.start / 1000, end: u.end / 1000, text: u.text, ...speakerField(u.speaker, config.diarize) }))
-      : groupWordsIntoSegments(
-          (job.words ?? []).map((w) => ({ start: w.start / 1000, end: w.end / 1000, text: w.text, ...speakerField(w.speaker, config.diarize) })),
-        );
+  const timedWord = (word: z.infer<typeof Word>) => ({
+    start: word.start / 1000,
+    end: word.end / 1000,
+    text: word.text,
+    ...speakerField(word.speaker, config.diarize),
+  });
+  const words = (job.words ?? []).map(timedWord);
+  let segments: RelativeSegment[];
+  if (job.utterances?.length) {
+    segments = job.utterances.map(timedWord);
+    assignUtteranceWords(segments, words);
+    for (const [index, utterance] of job.utterances.entries()) {
+      if (utterance.words?.length) segments[index].words = utterance.words.map(timedWord);
+    }
+  } else {
+    segments = groupWordsIntoSegments(words, " ", true);
+  }
   report(1);
   return {
     segments: toTimeline(segments, input.info.durationSec),

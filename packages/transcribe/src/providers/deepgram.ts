@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { readFile } from "node:fs/promises";
 import { joinUrl, ProviderError, requestJson } from "./http.js";
-import { groupWordsIntoSegments, toTimeline, type RelativeSegment } from "../chunking.js";
+import { assignUtteranceWords, groupWordsIntoSegments, toTimeline, type RelativeSegment } from "../chunking.js";
 import { speakerField, uploadProgress, type AudioInput, type EngineOutput } from "./common.js";
 
 export const DEEPGRAM_BASE_URL = "https://api.deepgram.com";
@@ -12,10 +12,13 @@ const SpeakerId = z.union([z.number(), z.string()]).nullish();
 const Word = z
   .object({ start: z.number(), end: z.number(), word: z.string(), punctuated_word: z.string().optional(), speaker: SpeakerId })
   .passthrough();
+const Utterance = z
+  .object({ start: z.number(), end: z.number(), transcript: z.string(), speaker: SpeakerId, words: z.array(Word).nullish() })
+  .passthrough();
 const Answer = z.object({
   results: z
     .object({
-      utterances: z.array(z.object({ start: z.number(), end: z.number(), transcript: z.string(), speaker: SpeakerId }).passthrough()).nullish(),
+      utterances: z.array(Utterance).nullish(),
       channels: z
         .array(
           z
@@ -57,15 +60,23 @@ export async function transcribeDeepgram(
   const parsed = Answer.safeParse(raw);
   if (!parsed.success) throw new ProviderError(provider, 200, "unexpected answer shape");
   const channel = parsed.data.results.channels?.[0];
+  const timedWord = (word: z.infer<typeof Word>) => ({
+    start: word.start,
+    end: word.end,
+    text: word.punctuated_word ?? word.word,
+    ...speakerField(word.speaker, config.diarize),
+  });
+  const words = (channel?.alternatives?.[0]?.words ?? []).map(timedWord);
   let segments: RelativeSegment[];
   const utterances = parsed.data.results.utterances;
   if (utterances && utterances.length > 0) {
     segments = utterances.map((u) => ({ start: u.start, end: u.end, text: u.transcript, ...speakerField(u.speaker, config.diarize) }));
+    assignUtteranceWords(segments, words);
+    for (const [index, utterance] of utterances.entries()) {
+      if (utterance.words?.length) segments[index].words = utterance.words.map(timedWord);
+    }
   } else {
-    const words = channel?.alternatives?.[0]?.words ?? [];
-    segments = groupWordsIntoSegments(
-      words.map((w) => ({ start: w.start, end: w.end, text: w.punctuated_word ?? w.word, ...speakerField(w.speaker, config.diarize) })),
-    );
+    segments = groupWordsIntoSegments(words, " ", true);
   }
   input.onProgress?.(1);
   return {
