@@ -548,10 +548,20 @@ describe("gemini", () => {
   describe("GeminiTranscript time parsing", () => {
     const seg = (start: unknown, end: unknown = 2) => ({ segments: [{ start, end, text: "x" }] });
 
-    it("accepts the documented forms", () => {
-      for (const s of [12, "12", "12.5s", "1:02.5", "01:00:00", " 3 "]) {
-        expect(GeminiTranscript.safeParse(seg(s, 100)).success).toBe(true);
-      }
+    it.each([
+      [12, 12],
+      ["12", 12],
+      ["12.5s", 12.5],
+      ["1:02.5", 62.5],
+      ["01:00:00", 3600],
+      [" 3 ", 3],
+    ])("parses %j as %s seconds", (timestamp, seconds) => {
+      expect(GeminiTranscript.parse(seg(0, timestamp)).segments).toEqual([
+        { start: 0, end: seconds, text: "x" },
+      ]);
+      expect(GeminiTranscript.parse(seg(timestamp, 3601)).segments).toEqual([
+        { start: seconds, end: 3601, text: "x" },
+      ]);
     });
 
     it("rejects a blank time string, matching the Rust port", () => {
@@ -570,6 +580,11 @@ describe("gemini", () => {
       for (const s of ["1:2:3:4", "1:bad:3", "abc"]) {
         expect(GeminiTranscript.safeParse(seg(s)).success).toBe(false);
       }
+    });
+
+    it("rejects negative timestamps in both segment boundaries", () => {
+      expect(GeminiTranscript.safeParse(seg(-1)).success).toBe(false);
+      expect(GeminiTranscript.safeParse(seg(0, -1)).success).toBe(false);
     });
   });
 });
